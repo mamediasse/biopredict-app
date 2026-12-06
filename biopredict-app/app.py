@@ -1,3 +1,5 @@
+import os
+
 import joblib
 import numpy as np
 import pandas as pd
@@ -33,17 +35,26 @@ class BioMLP(nn.Module):
     return self.net(x)
 
 
+
 # --- CHARGEMENT DES MODÈLES ---
 @st.cache_resource
 def charger_modeles():
-  model_xgb = joblib.load("model_xgb.pkl")
-  scaler = joblib.load("scaler.pkl")
+  # Détecte automatiquement le dossier exact où se trouve app.py
+  dossier_courant = os.path.dirname(os.path.abspath(__file__))
+
+  model_xgb = joblib.load(os.path.join(dossier_courant, "model_xgb.pkl"))
+  scaler = joblib.load(os.path.join(dossier_courant, "scaler.pkl"))
+
   model_nn = BioMLP()
   model_nn.load_state_dict(
-      torch.load("model_nn.pt", map_location=torch.device("cpu"))
+      torch.load(
+          os.path.join(dossier_courant, "model_nn.pt"),
+          map_location=torch.device("cpu"),
+      )
   )
   model_nn.eval()
   return model_xgb, model_nn, scaler
+
 
 
 model_xgb, model_nn, scaler = charger_modeles()
