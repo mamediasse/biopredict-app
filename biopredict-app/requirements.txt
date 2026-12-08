@@ -3,6 +3,6 @@ pandas
 numpy
 scikit-learn
 xgboost
-torch
+tensorflow
 plotly
 joblib
