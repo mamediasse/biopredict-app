@@ -1,0 +1,71 @@
+{
+  "features": [
+    "Temperature",
+    "pH",
+    "Aw",
+    "Anaerobic",
+    "Initial_Log_CFU",
+    "Time_h",
+    "Log_Time"
+  ],
+  "features_secondaire": [
+    "Temperature",
+    "pH",
+    "Aw",
+    "Anaerobic",
+    "Initial_Log_CFU"
+  ],
+  "horizon_h": 552.0,
+  "mlp_cible_mu": 5.662078472958643,
+  "mlp_cible_sd": 2.583832249512948,
+  "domaine": {
+    "Temperature": [
+      5.0,
+      37.0
+    ],
+    "pH": [
+      4.5,
+      8.5
+    ],
+    "Aw": [
+      0.971,
+      0.997
+    ],
+    "Initial_Log_CFU": [
+      2.68,
+      4.19
+    ]
+  },
+  "metriques_test": {
+    "0. Baseline (N constant)": {
+      "RMSE": 3.1064949384264473,
+      "MAE": 2.2273148148148145,
+      "R2": -1.0227368715760647
+    },
+    "1. Gompertz + déclin": {
+      "RMSE": 1.969763567330281,
+      "MAE": 1.142438863310252,
+      "R2": 0.1867458438630487
+    },
+    "1b. Gompertz seul (sans déclin)": {
+      "RMSE": 1.9928174489158048,
+      "MAE": 1.1590271163519956,
+      "R2": 0.1675979812315933
+    },
+    "(réf.) ajusté sur le test — NON comparable": {
+      "RMSE": 0.36733052824129236,
+      "MAE": 0.2295990077467462,
+      "R2": 0.9717178685056767
+    },
+    "2. XGBoost": {
+      "RMSE": 1.7562150828803607,
+      "MAE": 1.0705425361939418,
+      "R2": 0.35352237868485625
+    },
+    "3. MLP Keras": {
+      "RMSE": 1.8750128906932522,
+      "MAE": 1.059083849971677,
+      "R2": 0.26310330938219595
+    }
+  }
+}
