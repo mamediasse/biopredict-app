@@ -1,187 +1,228 @@
+import json
 import os
-
 import joblib
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-import torch
-import torch.nn as nn
+from tensorflow import keras
+import xgboost as xgb
 
-# --- CONFIGURATION DE LA PAGE ---
 st.set_page_config(
-    page_title="BioPredict - Simulation Bactérienne",
-    page_icon="🦠",
-    layout="wide",
+    page_title="BioPredict - Simulation E. coli", page_icon="🦠", layout="wide"
 )
 
 
-# --- ARCHITECTURE DU MODÈLE PYTORCH ---
-class BioMLP(nn.Module):
+# --- FONCTIONS DU MODÈLE MÉCANISTE ---
+def gompertz(t, y0, A, mu, lam):
+  z = np.clip((mu * np.e / A) * (lam - t) + 1, -50, 50)
+  return y0 + A * np.exp(-np.exp(z))
 
-  def __init__(self):
-    super().__init__()
-    self.net = nn.Sequential(
-        nn.Linear(4, 64),
-        nn.ReLU(),
-        nn.Linear(64, 64),
-        nn.ReLU(),
-        nn.Linear(64, 32),
-        nn.ReLU(),
-        nn.Linear(32, 1),
-    )
 
-  def forward(self, x):
-    return self.net(x)
+def probas_classes(sec, temp, ph, aw, anaer, n0):
+  pr = {"croissance": 0.0, "stable": 0.0, "declin": 0.0}
+  if sec["clf"] is None:
+    pr[sec["classe_unique"]] = 1.0
+    return pr
+  x = pd.DataFrame(
+      [[temp, ph, aw, anaer, n0]],
+      columns=["Temperature", "pH", "Aw", "Anaerobic", "Initial_Log_CFU"],
+  )
+  for c, p in zip(sec["clf"].classes_, sec["clf"].predict_proba(x)[0]):
+    pr[c] = float(p)
+  return pr
 
+
+def courbe_meca(sec, temp, ph, aw, anaer, n0, t):
+  x = pd.DataFrame(
+      [[temp, ph, aw, anaer, n0]],
+      columns=["Temperature", "pH", "Aw", "Anaerobic", "Initial_Log_CFU"],
+  )
+  t = np.asarray(t, float)
+  A, lmu, l1 = sec["reg"].predict(x)[0]
+  mu, lam = float(np.exp(lmu)), float(max(np.expm1(l1), 0.0))
+  k = (
+      float(np.exp(sec["reg_k"].predict(x)[0]))
+      if sec["reg_k"] is not None
+      else 0.0
+  )
+
+  courbes = {
+      "croissance": gompertz(t, n0, max(A, 0.05), mu, lam),
+      "declin": np.maximum(n0 - k * t, 0.0),
+      "stable": np.full_like(t, n0),
+  }
+  pr = probas_classes(sec, temp, ph, aw, anaer, n0)
+  classe_dom = max(pr, key=pr.get)
+  return courbes[classe_dom], pr, mu, lam, k
 
 
 # --- CHARGEMENT DES MODÈLES ---
 @st.cache_resource
-def charger_modeles():
-  # Détecte automatiquement le dossier exact où se trouve app.py
-  dossier_courant = os.path.dirname(os.path.abspath(__file__))
-
-  model_xgb = joblib.load(os.path.join(dossier_courant, "model_xgb.pkl"))
-  scaler = joblib.load(os.path.join(dossier_courant, "scaler.pkl"))
-
-  model_nn = BioMLP()
-  model_nn.load_state_dict(
-      torch.load(
-          os.path.join(dossier_courant, "model_nn.pt"),
-          map_location=torch.device("cpu"),
-      )
-  )
-  model_nn.eval()
-  return model_xgb, model_nn, scaler
+def charger_artefacts():
+  dossier = os.path.dirname(os.path.abspath(__file__))
+  with open(os.path.join(dossier, "meta.json"), "r", encoding="utf-8") as f:
+    meta = json.load(f)
+  sec = joblib.load(os.path.join(dossier, "modele_meca.joblib"))
+  model_xgb = xgb.XGBRegressor()
+  model_xgb.load_model(os.path.join(dossier, "model_xgb.json"))
+  model_mlp = keras.models.load_model(os.path.join(dossier, "model_mlp.keras"))
+  scaler_mlp = joblib.load(os.path.join(dossier, "scaler_mlp.joblib"))
+  return meta, sec, model_xgb, model_mlp, scaler_mlp
 
 
-
-model_xgb, model_nn, scaler = charger_modeles()
+meta, sec, model_xgb, model_mlp, scaler_mlp = charger_artefacts()
+dom = meta["domaine"]
+horizon = float(meta["horizon_h"])
 
 # --- EN-TÊTE ---
 st.title(
-    "🦠 BioPredict : Simulateur Prédictif de Croissance Bactérienne (E. coli)"
+    "🦠 BioPredict : Simulateur Prédictif de Cinétique Bactérienne (E. coli)"
 )
 st.markdown(
-    "Projet Master 1 IA & Data Science — Modélisation cinétique basée sur la"
-    " base expérimentale **USDA ComBase**."
+    "Modélisation mécaniste en 2 étapes (Gompertz + déclin log-linéaire)"
+    " comparée à **XGBoost** et **MLP Keras** sur les données **USDA ComBase**."
 )
 
-# --- BARRE LATÉRALE (PARAMÈTRES ENVIRONNEMENTAUX) ---
-st.sidebar.header("⚙️ Paramètres Environnementaux")
-temp = st.sidebar.slider("Température (°C)", 5.0, 45.0, 37.0, step=0.5)
-ph = st.sidebar.slider("pH du milieu", 4.0, 8.5, 6.5, step=0.1)
-init_cfu = st.sidebar.slider(
-    "Concentration initiale (log10 UFC/ml)", 1.0, 5.0, 2.5, step=0.1
+# --- BARRE LATÉRALE (CURSEURS BORNÉS AU DOMAINE OBSERVÉ) ---
+st.sidebar.header("⚙️ Conditions Environnementales")
+temp = st.sidebar.slider(
+    "Température (°C)",
+    dom["Temperature"][0],
+    dom["Temperature"][1],
+    19.0,
+    step=0.5,
 )
-seuil_critique = st.sidebar.slider(
-    "Seuil critique sanitaire (log10 UFC/ml)", 4.0, 8.0, 6.0, step=0.5
+ph = st.sidebar.slider("pH du milieu", dom["pH"][0], dom["pH"][1], 6.5, step=0.1)
+aw = st.sidebar.slider(
+    "Activité de l'eau (Aw)", dom["Aw"][0], dom["Aw"][1], 0.989, step=0.001
 )
-choix_modele = st.sidebar.radio(
-    "Modèle IA actif :",
-    ["XGBoost (Machine Learning)", "Réseau de Neurones (PyTorch)"],
-)
-
-# --- GÉNÉRATION DE LA PRÉDICTION (0 à 48h) ---
-temps_h = np.arange(0, 49, 1.0)
-X_sim = np.column_stack([
-    np.full_like(temps_h, temp),
-    np.full_like(temps_h, ph),
-    np.full_like(temps_h, init_cfu),
-    temps_h,
-])
-
-if "XGBoost" in choix_modele:
-  preds = model_xgb.predict(X_sim)
-else:
-  X_scaled = scaler.transform(X_sim)
-  with torch.no_grad():
-    preds = (
-        model_nn(torch.tensor(X_scaled, dtype=torch.float32)).numpy().flatten()
-    )
-
-# Lissage léger pour le calcul propre des dérivées biologiques
-preds_lisse = pd.Series(preds).rolling(window=3, min_periods=1, center=True).mean().values
-derivee = np.gradient(preds_lisse, temps_h)
-
-# --- CALCUL DES INDICATEURS MICROBIOLOGIQUES ---
-mu_max = max(0.0, float(np.max(derivee)))
-idx_mu_max = int(np.argmax(derivee))
-
-# Estimation de la phase de latence (temps avant d'atteindre 20% de la vitesse max)
-seuil_latence = 0.2 * mu_max
-indices_croissance = np.where(derivee > seuil_latence)[0]
-lag_time = (
-    float(temps_h[indices_croissance[0]])
-    if (len(indices_croissance) > 0 and mu_max > 0.02)
-    else 48.0
+anaer = int(st.sidebar.checkbox("Atmosphère anaérobie", value=False))
+n0 = st.sidebar.slider(
+    "Concentration initiale N₀ (log10 UFC)",
+    dom["Initial_Log_CFU"][0],
+    dom["Initial_Log_CFU"][1],
+    3.1,
+    step=0.1,
 )
 
-# Temps avant dépassement du seuil critique
-indices_danger = np.where(preds >= seuil_critique)[0]
-temps_danger = (
-    f"{int(temps_h[indices_danger[0]])} heures"
-    if len(indices_danger) > 0
-    else "Non atteint (< 48h)"
+st.sidebar.header("🚨 Paramètres Sanitaires")
+seuil = st.sidebar.slider(
+    "Seuil critique (log10 UFC)", 1.0, 12.0, 6.1, step=0.1
+)
+conservation_h = st.sidebar.slider(
+    "Durée de conservation (h)", 24, int(horizon), 168, step=24
 )
 
-# --- AFFICHAGE DES KPIs ---
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("Concentration Finale (48h)", f"{preds[-1]:.2f} log10")
-col2.metric(
-    "Taux Croissance Max (µmax)",
-    f"{mu_max:.3f} log10/h",
-    f"Pic à t={idx_mu_max}h",
+# --- PRÉDICTIONS SUR L'HORIZON ---
+t_grid = np.linspace(0, horizon, 300)
+y_meca, pr, mu_max, lam, k_declin = courbe_meca(
+    sec, temp, ph, aw, anaer, n0, t_grid
 )
-col3.metric(
-    "Phase de Latence (λ)", f"{lag_time:.1f} h" if lag_time < 48 else "Inhibée"
-)
-col4.metric("Temps avant Seuil Critique", temps_danger)
 
-# Alerte sanitaire visuelle
-if len(indices_danger) > 0:
+df_in = pd.DataFrame({
+    "Temperature": temp,
+    "pH": ph,
+    "Aw": aw,
+    "Anaerobic": anaer,
+    "Initial_Log_CFU": n0,
+    "Time_h": t_grid,
+    "Log_Time": np.log1p(t_grid),
+})
+y_xgb = model_xgb.predict(df_in[meta["features"]])
+X_mlp = scaler_mlp.transform(df_in[meta["features"]]).astype("float32")
+y_mlp = (
+    model_mlp.predict(X_mlp, verbose=0).ravel() * meta["mlp_cible_sd"]
+    + meta["mlp_cible_mu"]
+)
+
+# --- INDICATEURS MÉTIER ---
+atteint = y_meca >= seuil
+temps_seuil = float(t_grid[np.argmax(atteint)]) if atteint.any() else None
+risque = (
+    0.0
+    if (temps_seuil is None or temps_seuil > conservation_h)
+    else float(1.0 - temps_seuil / conservation_h)
+)
+
+c1, c2, c3, c4 = st.columns(4)
+c1.metric(
+    "Temps avant seuil",
+    f"{temps_seuil:.0f} h" if temps_seuil is not None else "Non atteint",
+)
+c2.metric("Indice de risque relatif", f"{risque:.0%}")
+c3.metric("Probabilité Croissance / Déclin", f"{pr['croissance']:.0%} / {pr['declin']:.0%}")
+c4.metric(
+    "Paramètres cinétiques",
+    f"µmax={mu_max:.2f}/h | λ={lam:.1f}h"
+    if pr["croissance"] >= pr["declin"]
+    else f"k={k_declin:.4f} log/h",
+)
+
+if temps_seuil is not None and temps_seuil <= conservation_h:
   st.error(
-      f"⚠️ **ALERTE CONTAMINATION :** Le seuil critique de **{seuil_critique}"
-      f" log10 UFC/ml** est franchi au bout de **{temps_danger}**."
+      f"⚠️ **ALERTE CONTAMINATION :** Le seuil de **{seuil:.1f} log10 UFC** est"
+      f" atteint en **{temps_seuil:.0f} h** (avant la limite de"
+      f" {conservation_h} h)."
   )
 else:
   st.success(
-      f"✅ **MILIEU MAÎTRISÉ :** La population reste sous le seuil critique de"
-      f" **{seuil_critique} log10 UFC/ml** pendant 48h."
+      f"✅ **MAÎTRISÉ :** Le seuil de **{seuil:.1f} log10 UFC** n'est pas"
+      f" dépassé sur la durée de conservation ({conservation_h} h)."
   )
 
-# --- GRAPHIQUE INTERACTIF PLOTLY ---
+# --- GRAPHIQUE INTERACTIF ---
 fig = go.Figure()
-
 fig.add_trace(
     go.Scatter(
-        x=temps_h,
-        y=preds,
-        mode="lines+markers",
-        name=f"Prédiction ({choix_modele})",
+        x=t_grid,
+        y=y_meca,
+        mode="lines",
+        name="Gompertz + déclin (Mécaniste)",
         line=dict(color="#1f77b4", width=3),
+    )
+)
+fig.add_trace(
+    go.Scatter(
+        x=t_grid,
+        y=y_xgb,
+        mode="lines",
+        name="XGBoost",
+        line=dict(color="#ff7f0e", width=2, dash="dot"),
+    )
+)
+fig.add_trace(
+    go.Scatter(
+        x=t_grid,
+        y=y_mlp,
+        mode="lines",
+        name="MLP Keras",
+        line=dict(color="#2ca02c", width=2, dash="dashdot"),
     )
 )
 
 fig.add_hline(
-    y=seuil_critique,
+    y=seuil,
     line_dash="dash",
     line_color="red",
-    annotation_text=f"Seuil critique ({seuil_critique} log10)",
-    annotation_position="top left",
+    annotation_text=f"Seuil critique ({seuil} log10)",
+)
+fig.add_vline(
+    x=conservation_h,
+    line_dash="dot",
+    line_color="gray",
+    annotation_text=f"Conservation ({conservation_h}h)",
 )
 
 fig.update_layout(
     title=(
-        f"Cinétique de croissance simulée à {temp}°C | pH {ph} | Inoculum"
-        f" {init_cfu} log10"
+        f"Simulation sur {horizon:.0f}h — {temp}°C | pH {ph} | Aw {aw} |"
+        f" {'Anaérobie' if anaer else 'Aérobie'}"
     ),
-    xaxis_title="Temps d'incubation (heures)",
-    yaxis_title="Concentration bactérienne (log10 UFC/ml)",
-    yaxis=dict(range=[0, 10]),
+    xaxis_title="Temps (heures)",
+    yaxis_title="Concentration (log10 UFC)",
     template="plotly_white",
-    height=450,
+    height=460,
 )
-
 st.plotly_chart(fig, use_container_width=True)
+
