@@ -2,7 +2,7 @@
 
 > **Projet de fin d'année — Master 1 Intelligence Artificielle & Data Science**  
 > **Option :** Deep Learning & Séries Temporelles · **Domaine :** Microbiologie prédictive  
-> **Application déployée en ligne : https://biopredict-app-mjrl7zvf7rmscqg2upfy6t.streamlit.app/ 
+> **Application déployée en ligne**: https://biopredict-app-mjrl7zvf7rmscqg2upfy6t.streamlit.app/ 
 
 ---
 
