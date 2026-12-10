@@ -1,6 +1,6 @@
 # 🦠 BioPredict : Simulateur Prédictif de Cinétique Bactérienne (*Escherichia coli*)
 
-[[Streamlit App](https://streamlit.io)](https://biopredict-app-ya4pnm3yejpuouxhlrqebv.streamlit.app/)
+[![Streamlit App](https://streamlit.io)](https://biopredict-app-ya4pnm3yejpuouxhlrqebv.streamlit.app/)
 
 **Projet de fin d'année — Master 1 Intelligence Artificielle (Option : Deep Learning & Séries Temporelles)**  
 **Établissement :** Dakar Institute of Technology (DIT) — Année académique 2025–2026
